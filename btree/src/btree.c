@@ -463,9 +463,12 @@ bool btree_inserir(
 /* ============================================================
 - REMOÇÃO
 - ============================================================ */
+
+/* Desce pelo último ponteiro de filho (índice pag.quantidade) até uma folha
+ * e retorna a última chave e seu offset (índice pag.quantidade - 1). */
+
 static int pegar_predecessor(ArvoreB *arvore, int num_pagina, int *chave_pred, int64_t *offset_pred){
     PaginaB pag;
-
     btree_ler_pagina(arvore, num_pagina, &pag);
 
     while(!pag.folha){
@@ -475,9 +478,11 @@ static int pegar_predecessor(ArvoreB *arvore, int num_pagina, int *chave_pred, i
 
     *chave_pred = pag.chaves[pag.quantidade - 1];
     *offset_pred = pag.offsets_dados[pag.quantidade - 1];
-
     return num_pagina;
 }
+
+/* Desloca chaves e offsets de idx + 1 até quantidade - 1 uma posição para a esquerda,
+ * zera o último slot válido e decrementa quantidade. */
 
 static void tirar_chave(PaginaB *pag, int pos)
 {
@@ -488,9 +493,12 @@ static void tirar_chave(PaginaB *pag, int pos)
 
     pag->chaves[pag->quantidade - 1] = 0;
     pag->offsets_dados[pag->quantidade - 1] = -1;
-
     pag->quantidade--;
 }
+
+/* Move uma chave de esq (índice esq->quantidade - 1) para pai (idx_filho - 1),
+ * move a chave de pai (idx_filho - 1) para o índice 0 de filho, ajusta ponteiros
+ * de filhos se não for folha e grava as três páginas no arquivo. */
 
 static void redistribuirEsquerdo(ArvoreB *arvore, int numPai, PaginaB *pai, int indiceFilho, int numFilho, PaginaB *filho, int numEsq, PaginaB *esq){
     for(int i = filho->quantidade - 1; i >= 0; i--){
@@ -509,23 +517,23 @@ static void redistribuirEsquerdo(ArvoreB *arvore, int numPai, PaginaB *pai, int 
 
     filho->chaves[0] = pai->chaves[indiceFilho - 1];
     filho->offsets_dados[0] = pai->offsets_dados[indiceFilho - 1];
-
     filho->quantidade++;
-
     pai->chaves[indiceFilho - 1] = esq->chaves[esq->quantidade - 1];
     pai->offsets_dados[indiceFilho - 1] = esq->offsets_dados[esq->quantidade - 1];
 
     tirar_chave(esq, esq->quantidade - 1);
-
     btree_escrever_pagina(arvore, numEsq, esq);
     btree_escrever_pagina(arvore, numFilho, filho);
     btree_escrever_pagina(arvore, numPai, pai);
 }
 
+/* Copia pai[idx_filho] para o final de filho, copia dir[0] para pai[idx_filho],
+ * remove o índice 0 de dir deslocando elementos e filhos à esquerda e grava
+ * as três páginas no arquivo. */
+
 static void redistribuirDireito(ArvoreB *arvore, int numPai, PaginaB *pai, int indiceFilho, int numFilho, PaginaB *filho, int numDir, PaginaB *dir){
     filho->chaves[filho->quantidade] = pai->chaves[indiceFilho];
     filho->offsets_dados[filho->quantidade] = pai->offsets_dados[indiceFilho];
-
     filho->quantidade++;
 
     if(!filho->folha){
@@ -549,6 +557,10 @@ static void redistribuirDireito(ArvoreB *arvore, int numPai, PaginaB *pai, int i
     btree_escrever_pagina(arvore, numDir, dir);
     btree_escrever_pagina(arvore, numPai, pai);
 }
+
+/* Anexa pai[idx_esq] e os elementos/filhos de dir ao final de esq, reinicializa
+ * dir, remove pai[idx_esq] e pai->filhos[idx_esq + 1] deslocando os itens
+ * seguintes no pai e grava as três páginas no arquivo. */
 
 static void concatenar_irmao(ArvoreB *arvore, int numPai, PaginaB *pai, int indice, int numEsq, PaginaB *esq, int numDir, PaginaB *dir){
     esq->chaves[esq->quantidade] = pai->chaves[indice];
@@ -594,9 +606,12 @@ static void concatenar_irmao(ArvoreB *arvore, int numPai, PaginaB *pai, int indi
     btree_escrever_pagina(arvore, numPai, pai);
 }
 
+/* Lê o filho em pai->filhos[indiceFilho]; se existir e tiver menos de m chaves,
+ * carrega irmãos esquerdo (indiceFilho - 1) e direito (indiceFilho + 1) quando
+ * dentro dos limites e executa redistribuição ou concatenação com o pai. */
+
 static void tratar_underflow(ArvoreB *arvore, int numPai, PaginaB *pai, int indiceFilho){
     int m = MAX_CHAVES / 2;
-
     int numFilho = pai->filhos[indiceFilho];
 
     if(numFilho == PAGINA_NULA){
@@ -606,6 +621,7 @@ static void tratar_underflow(ArvoreB *arvore, int numPai, PaginaB *pai, int indi
     PaginaB filho;
     btree_ler_pagina(arvore, numFilho, &filho);
 
+    // Só atua se o filho estiver abaixo do limite mínimo de chaves.
     if(filho.quantidade >= m){
         return;
     }
@@ -614,16 +630,19 @@ static void tratar_underflow(ArvoreB *arvore, int numPai, PaginaB *pai, int indi
     int numEsq = PAGINA_NULA;
     int numDir = PAGINA_NULA;
 
+    // Índice do irmão esquerdo existe apenas acima de 0.
     if(indiceFilho > 0){
         numEsq = pai->filhos[indiceFilho - 1];
         btree_ler_pagina(arvore, numEsq, &esq);
     }
 
+    // O vetor de filhos tem pai->quantidade + 1 posições válidas (0 até pai->quantidade).
     if(indiceFilho < pai->quantidade){
         numDir = pai->filhos[indiceFilho + 1];
         btree_ler_pagina(arvore, numDir, &dir);
     }
 
+    // Prioriza emprestar do irmão esquerdo, depois do direito, e por fim concatena.
     if(numEsq != PAGINA_NULA && esq.quantidade > m){
         redistribuirEsquerdo(
             arvore, numPai, pai, indiceFilho,
@@ -650,6 +669,11 @@ static void tratar_underflow(ArvoreB *arvore, int numPai, PaginaB *pai, int indi
     }
 }
 
+/* Busca a chave em num_pagina; remove direto se for folha, troca pelo predecessor
+ * em pag.filhos[pos] e remove o predecessor se estiver em nó interno, ou desce
+ * para pag.filhos[pos]. Na volta, recarrega pag, ajusta o índice do filho para
+ * o intervalo válido de ponteiros, chama tratar_underflow se necessário e grava pag. */
+
 static bool remover_aux(ArvoreB *arvore, int num_pagina, int chave){
     int m = MAX_CHAVES / 2;
     PaginaB pag;
@@ -673,11 +697,8 @@ static bool remover_aux(ArvoreB *arvore, int num_pagina, int chave){
     if(achou){
         int pred;
         int64_t off_pred;
-
-        pegar_predecessor(
-            arvore, pag.filhos[pos],
-            &pred, &off_pred
-        );
+        // pag.filhos[pos] aponta para a subárvore à esquerda da chave em pag.chaves[pos].
+        pegar_predecessor(arvore, pag.filhos[pos], &pred, &off_pred);
 
         pag.chaves[pos] = pred;
         pag.offsets_dados[pos] = off_pred;
@@ -700,10 +721,12 @@ static bool remover_aux(ArvoreB *arvore, int num_pagina, int chave){
         }
     }
 
+    // Relê a página atual após a chamada recursiva modificar a subárvore.
     btree_ler_pagina(arvore, num_pagina, &pag);
 
     int indice = pos;
 
+    // Limita indice ao último ponteiro de filho válido após possíveis alterações em pag.quantidade.
     if(indice > pag.quantidade){
         indice = pag.quantidade;
     }
@@ -723,6 +746,10 @@ static bool remover_aux(ArvoreB *arvore, int num_pagina, int chave){
     return true;
 }
 
+/* Verifica pré-condições, executa remover_aux na raiz e, se a raiz ficar com
+ * quantidade == 0, promove raiz.filhos[0] (se não for folha) ou zera a raiz
+ * no cabeçalho salvando-o no arquivo. */
+
 bool btree_remover(
     ArvoreB *arvore,
     int chave
@@ -740,6 +767,7 @@ bool btree_remover(
 
     btree_ler_pagina(arvore, arvore->cabecalho.raiz, &raiz);
 
+    // Raiz vazia com filho promove o filho único; sem filhos ou folha deixa a árvore vazia.
     if(raiz.quantidade == 0){
         if(!raiz.folha && raiz.filhos[0] != PAGINA_NULA){
             arvore->cabecalho.raiz = raiz.filhos[0];
